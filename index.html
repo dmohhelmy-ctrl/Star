@@ -2268,11 +2268,28 @@ function peerRoom(){return {join:name=>new Promise((resolve,reject)=>{
   }
   start(true);
 })}}
+/* main online path: public MQTT relay over WebSocket (works on any network, no account) */
+function loadMqtt(){return new Promise(res=>{if(window.mqtt)return res(true);const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js';s.onload=()=>res(!!window.mqtt);s.onerror=()=>res(false);document.head.appendChild(s)})}
+const BROKERS=['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt'];
+function mqttRoom(url){return {join:name=>new Promise((resolve,reject)=>{
+  const base='star5a/'+String(name).replace(/[^a-zA-Z0-9-]/g,''),id=Math.random().toString(36).slice(2,10),peers={};let mine=null,done=false;
+  const cl=window.mqtt.connect(url,{clientId:'s5a_'+id,clean:true,connectTimeout:8000,reconnectPeriod:2000,keepalive:30});
+  const api={presence(o){mine=Object.assign({},mine||{},o);try{cl.publish(base+'/'+id,JSON.stringify(mine),{qos:0})}catch(e){}return Promise.resolve()},
+    peers(){const now=Date.now();return Object.keys(peers).filter(k=>now-peers[k].t<8000).map(k=>({id:k,sameTab:false,presence:peers[k].p}))},
+    leave(){try{cl.publish(base+'/'+id,'',{qos:0});cl.end()}catch(e){}}};
+  const to=setTimeout(()=>{if(done)return;done=true;try{cl.end(true)}catch(e){}reject(new Error('timeout'))},10000);
+  cl.on('connect',()=>{cl.subscribe(base+'/#',{qos:0},err=>{if(done)return;done=true;clearTimeout(to);if(err){try{cl.end(true)}catch(e){}return reject(err)}resolve(api)})});
+  cl.on('message',(t,buf)=>{const pid=t.slice(base.length+1);if(!pid||pid===id||pid.indexOf('/')>=0)return;let d=null;try{d=buf&&buf.length?JSON.parse(buf.toString()):null}catch(e){return}
+    if(d&&typeof d==='object'&&!Array.isArray(d))peers[pid]={p:d,t:Date.now()};else delete peers[pid]});
+  cl.on('error',()=>{});
+})}}
+function multiRoom(){return {join:async name=>{for(const u of BROKERS){try{return await mqttRoom(u).join(name)}catch(e){}}if(await loadPeer())return peerRoom().join(name);throw new Error('offline')}}}
 async function getRoom(){
   const c=window.claude;
   if(c&&typeof c.use==='function'){
     try{const r=await Promise.race([c.use('room'),new Promise(r=>setTimeout(()=>r(null),20000))]);if(r)return r}catch(e){}
   }
+  if(await loadMqtt())return multiRoom();
   if(await loadPeer())return peerRoom();
   return null;
 }
